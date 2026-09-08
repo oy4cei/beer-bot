@@ -6,13 +6,14 @@ import io
 # Hardcode key for testing to ensure env var isn't the issue
 # (In real app we use env var, but here we want to be sure)
 API_KEY = os.environ.get("GEMINI_API_KEY")
+MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 
 def test_gemini():
     print(f"Testing with API Key: {API_KEY[:5]}...")
     genai.configure(api_key=API_KEY)
     
     try:
-        model = genai.GenerativeModel('gemini-3-flash-preview')
+        model = genai.GenerativeModel(MODEL_NAME)
         
         # Create a simple dummy image (red square) to test vision
         img = Image.new('RGB', (100, 100), color = 'red')

@@ -8,6 +8,7 @@ import base64
 from insults import UKRAINIAN_INSULTS, SPECIAL_INSULTS, BALKAN_INSULTS, SPANISH_INSULTS, ARABIC_INSULTS, SCOTTISH_IRISH_INSULTS, BRITISH_INSULTS
 
 AI_CONFIGURED = False
+MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 
 # Configure Gemini
 def configure_ai():
@@ -117,8 +118,8 @@ async def analyze_drink(photo_bytes, todays_comments=None, bot_mode="oldschool")
         
         for attempt in range(max_retries):
             try:
-                # Use gemini-3-flash-preview as per Google documentation
-                model = genai.GenerativeModel('gemini-3-flash-preview', safety_settings=safety_settings)
+                # Use gemini-flash-latest (or model from GEMINI_MODEL)
+                model = genai.GenerativeModel(MODEL_NAME, safety_settings=safety_settings)
                 
                 # Wrap image in dict for more explicit SDK handling
                 content_list = [prompt, {"mime_type": "image/jpeg", "data": photo_bytes}]
@@ -214,7 +215,7 @@ async def analyze_sommelier_collection(drink_count: int, username: str, bot_mode
             {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
         ]
 
-        model = genai.GenerativeModel('gemini-3-flash-preview', safety_settings=safety_settings)
+        model = genai.GenerativeModel(MODEL_NAME, safety_settings=safety_settings)
         response = await model.generate_content_async(prompt, generation_config=generation_config)
 
         if not response.candidates:
@@ -268,7 +269,7 @@ async def analyze_sobriety_from_audio(audio_bytes: bytes, username: str, bot_mod
             {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
         ]
 
-        model = genai.GenerativeModel('gemini-3-flash-preview', safety_settings=safety_settings)
+        model = genai.GenerativeModel(MODEL_NAME, safety_settings=safety_settings)
         content_list = [prompt, {"mime_type": "audio/ogg", "data": audio_bytes}]
         response = await model.generate_content_async(content_list, generation_config=generation_config)
 
@@ -323,7 +324,7 @@ async def analyze_sobriety_from_selfie(photo_bytes: bytes, username: str, bot_mo
             {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
         ]
 
-        model = genai.GenerativeModel('gemini-3-flash-preview', safety_settings=safety_settings)
+        model = genai.GenerativeModel(MODEL_NAME, safety_settings=safety_settings)
         content_list = [prompt, {"mime_type": "image/jpeg", "data": photo_bytes}]
         response = await model.generate_content_async(content_list, generation_config=generation_config)
 
@@ -358,7 +359,7 @@ async def _sobriety_fallback(username: str, source: str, bot_mode="oldschool") -
                 f"вона точно вже не тверезий. Дай 2-3 жорсткі практичні поради. "
                 f"Відповідь українською, 2-4 речення, з емодзі."
             )
-        model = genai.GenerativeModel('gemini-3-flash-preview')
+        model = genai.GenerativeModel(MODEL_NAME)
         response = await model.generate_content_async(prompt)
         if response.candidates:
             return response.text
