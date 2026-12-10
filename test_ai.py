@@ -1,61 +1,77 @@
-import os
-import google.generativeai as genai
-from PIL import Image
-import io
+import json
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
 
-# Hardcode key for testing to ensure env var isn't the issue
-# (In real app we use env var, but here we want to be sure)
-API_KEY = os.environ.get("GEMINI_API_KEY")
-MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
+import httpx
 
-def test_gemini():
-    print(f"Testing with API Key: {API_KEY[:5]}...")
-    genai.configure(api_key=API_KEY)
-    
-    try:
-        model = genai.GenerativeModel(MODEL_NAME)
-        
-        # Create a simple dummy image (red square) to test vision
-        img = Image.new('RGB', (100, 100), color = 'red')
-        
-        prompt = "What color is this image? Answer in one word."
-        
-        print("Sending request to Gemini...")
-        response = model.generate_content([prompt, img])
-        print(f"Response: {response.text}")
-        
-    except Exception as e:
-        print(f"Error: {e}")
-        import traceback
-        traceback.print_exc()
+import ai_service
+import handlers
 
-if __name__ == "__main__":
-    import asyncio
-    from ai_service import analyze_drink, configure_ai
 
-    # Ensure the key is in env
-    if not os.environ.get("GEMINI_API_KEY"):
-        print("Error: GEMINI_API_KEY environment variable not set. Please set it or use a .env file.")
-        # Removed hardcoded key that was leaked
-        # os.environ["GEMINI_API_KEY"] = "..." 
-        import sys
-        sys.exit(1)
-    
-    print("Configuring AI...")
-    configure_ai()
+def completion(text):
+    return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
 
-    # Create a simple dummy image (red square)
-    img = Image.new('RGB', (224, 224), color = 'red')
-    img_byte_arr = io.BytesIO()
-    img.save(img_byte_arr, format='JPEG') # JPEG is safer for vision
-    img_bytes = img_byte_arr.getvalue()
 
-    print("Testing analyze_drink with dummy RED image...")
-    try:
-        # Run the async function
-        result, is_alcoholic = asyncio.run(analyze_drink(img_bytes))
-        print(f"\nFINAL RESULT:\n{result}\nIs alcoholic: {is_alcoholic}")
-    except Exception as e:
-        print(f"\nFATAL TEST ERROR: {e}")
-        import traceback
-        traceback.print_exc()
+class OpenAITests(unittest.IsolatedAsyncioTestCase):
+    async def check_transport(self, handler):
+        client = httpx.AsyncClient(base_url=ai_service.BASE_URL, transport=httpx.MockTransport(handler))
+        self.addAsyncCleanup(client.aclose)
+        patcher = patch.object(ai_service, "client", client)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def test_drink_classification(self):
+        for kind, expected in [("alcohol", True), ("non_alcohol", False), ("unknown", None)]:
+            def respond(request):
+                body = json.loads(request.content)
+                self.assertEqual(request.url.path, "/v1/chat/completions")
+                self.assertEqual(body["response_format"]["type"], "json_schema")
+                parts = body["messages"][1]["content"]
+                self.assertIn("previous", parts[0]["text"])
+                self.assertEqual(parts[1]["image_url"]["url"], "data:image/jpeg;base64,SlBFRw==")
+                return completion(json.dumps({"kind": kind, "comment": "Жарт"}))
+            await self.check_transport(respond)
+            self.assertEqual(await ai_service.analyze_drink(b"JPEG", ["previous"]), ("Жарт", expected))
+
+    async def test_broken_reply(self):
+        await self.check_transport(lambda request: completion("invalid"))
+        self.assertEqual(await ai_service.analyze_drink(b"JPEG"), (ai_service.UNAVAILABLE, None))
+
+    async def test_voice(self):
+        def respond(request):
+            if request.url.path.endswith("transcriptions"):
+                self.assertIn(b'toast.ogg', request.content)
+                self.assertIn(b'audio/ogg', request.content)
+                return httpx.Response(200, json={"text": "Будьмо!"})
+            messages = json.loads(request.content)["messages"]
+            self.assertIn("Будьмо!", messages[1]["content"])
+            self.assertIn(ai_service.SIR, messages[0]["content"])
+            return completion("Тост!")
+        await self.check_transport(respond)
+        self.assertEqual(await ai_service.roast_voice(b"voice", "user", "sir"), "Тост!")
+
+    async def test_no_record_for_unconfirmed_photo(self):
+        for status in [None, False]:
+            msg = AsyncMock(caption="")
+            msg.photo = [AsyncMock()]
+            update = Mock(message=msg)
+            with patch.object(handlers.database, "get_user_mode", AsyncMock(return_value="sir")), \
+                 patch.object(handlers.database, "get_todays_comments", AsyncMock(return_value=[])), \
+                 patch.object(ai_service, "analyze_drink", AsyncMock(return_value=("Жарт", status))), \
+                 patch.object(handlers.database, "add_drink", AsyncMock()) as add:
+                await handlers.handle_photo(update, None)
+                add.assert_not_awaited()
+                msg.reply_text.assert_awaited_once_with("Жарт")
+
+    async def test_portrait_and_title(self):
+        def respond(request):
+            messages = json.loads(request.content)["messages"]
+            self.assertIn(ai_service.SIR, messages[0]["content"])
+            if isinstance(messages[1]["content"], list):
+                self.assertEqual(messages[1]["content"][1]["type"], "image_url")
+            else:
+                self.assertIn("7", messages[1]["content"])
+            return completion("Сер!")
+        await self.check_transport(respond)
+        self.assertEqual(await ai_service.roast_selfie(b"JPEG", "user", "sir"), "Сер!")
+        self.assertEqual(await ai_service.analyze_sommelier_collection(7, "user", "sir"), "Сер!")
