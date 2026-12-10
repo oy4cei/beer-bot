@@ -1,7 +1,6 @@
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 import database
-import comments
 import ai_service
 import io
 
@@ -10,8 +9,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Привіт! Я Пивний Бот. 🍺\n"
         "Надішли мені фото свого напою, і я його врахую!\n"
         "Також можеш подивитися /top і /stats.\n\n"
-        "🎤 Надішли голосове — оціню твою тверезість!\n"
-        "🤳 Надішли селфі — поставлю діагноз!\n\n"
+        "🎤 Надішли голосове — прожарю твій тост!\n"
+        "🤳 Підпиши фото «селфі» — прожарю кадр!\n\n"
         "⚙️ Використовуй команду /menu, щоб обрати версію бота (Сэр бирбот або Олдскул бирбот)!"
     )
 
@@ -99,26 +98,30 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Check if this is a selfie
     caption = (update.message.caption or "").lower()
-    selfie_keywords = ["селфі", "selfie", "я ", "мене", "моє фото", "дивись на мене"]
+    selfie_keywords = ["селфі", "selfie", "моє фото", "дивись на мене"]
     is_selfie = any(kw in caption for kw in selfie_keywords)
 
     if is_selfie:
         # Sobriety analysis for selfie
         await update.message.reply_chat_action("typing")
-        result = await ai_service.analyze_sobriety_from_selfie(raw_bytes, user_name, bot_mode=bot_mode)
-        header = "🔬 *АНАЛІЗ ТВЕРЕЗОСТІ*" if bot_mode == "sir" else "🔬 *ДІАГНОЗ ТВЕРЕЗОСТІ*"
-        await update.message.reply_text(f"{header}\n\n{result}", parse_mode="Markdown")
+        result = await ai_service.roast_selfie(raw_bytes, user_name, bot_mode=bot_mode)
+        header = "🎩 Світський портрет" if bot_mode == "sir" else "📸 Розбір кадру"
+        await update.message.reply_text(f"{header}\n\n{result}")
         return
 
     # Regular drink photo flow
     todays_comments = await database.get_todays_comments()
     ai_comment, is_alcoholic = await ai_service.analyze_drink(raw_bytes, todays_comments, bot_mode=bot_mode)
     
-    if not is_alcoholic:
+    if is_alcoholic is False:
         try:
             await update.message.set_reaction(reaction="🤢" if bot_mode == "sir" else "🤮")
         except Exception:
             pass
+
+    if is_alcoholic is not True:
+        await update.message.reply_text(ai_comment)
+        return
 
     await database.add_drink(user.id, user_name, ai_comment=ai_comment)
     count = await database.get_user_stats(user.id)
@@ -137,12 +140,11 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if count % 7 == 0:
         await update.message.reply_chat_action("typing")
         roast = await ai_service.analyze_sommelier_collection(count, user_name, bot_mode=bot_mode)
-        header = f"🏅 *МОМЕНТ ІСТИНИ, {user_name.upper()}!*"
+        header = f"🏅 МОМЕНТ ІСТИНИ, {user_name.upper()}!"
         if bot_mode == "sir":
-            header = f"🎖 *УРОЧИСТЕ ПРИСВОЄННЯ ТИТУЛУ, {user_name.upper()}!*"
+            header = f"🎖 УРОЧИСТЕ ПРИСВОЄННЯ ТИТУЛУ, {user_name.upper()}!"
         await update.message.reply_text(
-            f"{header}\n\n{roast}",
-            parse_mode="Markdown"
+            f"{header}\n\n{roast}"
         )
 
 
@@ -164,11 +166,10 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     bot_mode = await database.get_user_mode(user.id)
 
-    result = await ai_service.analyze_sobriety_from_audio(voice_bytes.read(), user_name, bot_mode=bot_mode)
-    header = f"🔬 *КЛІНІЧНИЙ АНАЛІЗ ТВЕРЕЗОСТІ* — {user_name}" if bot_mode == "sir" else f"🔬 *АНАЛІЗ ТВЕРЕЗОСТІ* — {user_name}"
+    result = await ai_service.roast_voice(voice_bytes.read(), user_name, bot_mode=bot_mode)
+    header = f"🎤 Тост від {user_name}"
     await update.message.reply_text(
-        f"{header}\n\n{result}",
-        parse_mode="Markdown"
+        f"{header}\n\n{result}"
     )
 
 
