@@ -8,6 +8,15 @@ import ai_service
 import handlers
 
 
+COMMENT = (
+    "На столі пляшка брюту, а поруч паперове горнятко з написом Олег. "
+    "Бариста встиг запитати, чи вам як завжди, і вже взявся за молоко. "
+    "Коли корок ударив у стелю, він тихо відклав молочник. "
+    "Зате тепер усім зрозуміло, навіщо на цьому стакані пишуть ім’я. "
+    "Хтось мусить узяти на себе відповідальність за замовлення."
+)
+
+
 def completion(text):
     return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
 
@@ -29,9 +38,9 @@ class OpenAITests(unittest.IsolatedAsyncioTestCase):
                 parts = body["messages"][1]["content"]
                 self.assertIn("previous", parts[0]["text"])
                 self.assertEqual(parts[1]["image_url"]["url"], "data:image/jpeg;base64,SlBFRw==")
-                return completion(json.dumps({"kind": kind, "comment": "Жарт"}))
+                return completion(json.dumps({"kind": kind, "comment": COMMENT}))
             await self.check_transport(respond)
-            self.assertEqual(await ai_service.analyze_drink(b"JPEG", ["previous"]), ("Жарт", expected))
+            self.assertEqual(await ai_service.analyze_drink(b"JPEG", ["previous"], "sir"), (COMMENT, expected))
 
     async def test_broken_reply(self):
         await self.check_transport(lambda request: completion("invalid"))
@@ -46,9 +55,9 @@ class OpenAITests(unittest.IsolatedAsyncioTestCase):
             messages = json.loads(request.content)["messages"]
             self.assertIn("Будьмо!", messages[1]["content"])
             self.assertIn(ai_service.SIR, messages[0]["content"])
-            return completion("Тост!")
+            return completion(COMMENT)
         await self.check_transport(respond)
-        self.assertEqual(await ai_service.roast_voice(b"voice", "user", "sir"), "Тост!")
+        self.assertEqual(await ai_service.roast_voice(b"voice", "user", "sir"), COMMENT)
 
     async def test_no_record_for_unconfirmed_photo(self):
         for status in [None, False]:
@@ -71,7 +80,26 @@ class OpenAITests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(messages[1]["content"][1]["type"], "image_url")
             else:
                 self.assertIn("7", messages[1]["content"])
-            return completion("Сер!")
+            return completion(COMMENT)
         await self.check_transport(respond)
-        self.assertEqual(await ai_service.roast_selfie(b"JPEG", "user", "sir"), "Сер!")
-        self.assertEqual(await ai_service.analyze_sommelier_collection(7, "user", "sir"), "Сер!")
+        self.assertEqual(await ai_service.roast_selfie(b"JPEG", "user", "sir"), COMMENT)
+        self.assertEqual(await ai_service.analyze_sommelier_collection(7, "user", "sir"), COMMENT)
+
+
+    async def test_editorial_retry_uses_the_same_phrase_and_counts_once(self):
+        for first in ["Най ті качка копне!", COMMENT]:
+            with self.subTest(first=first):
+                final = "Най ті качка копне! " + COMMENT
+                replies = [json.dumps({"kind": "alcohol", "comment": t}) for t in (first, final)]
+                with patch.object(ai_service, "_drink_style", return_value=("Абсурд", ["Най ті качка копне!"])) as style, \
+                     patch.object(ai_service, "_chat", side_effect=replies) as chat:
+                    self.assertEqual(await ai_service.analyze_drink(b"JPEG"), (final, True))
+                    style.assert_called_once()
+                    self.assertEqual(chat.await_count, 2)
+
+    async def test_repeated_short_output_is_not_counted(self):
+        raw = json.dumps({"kind": "alcohol", "comment": "Оце так!"})
+        with patch.object(ai_service, "_chat", return_value=raw) as chat:
+            result = await ai_service.analyze_drink(b"JPEG", bot_mode="sir")
+            self.assertEqual(result, (ai_service.UNAVAILABLE, None))
+            self.assertEqual(chat.await_count, 2)
