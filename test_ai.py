@@ -10,8 +10,6 @@ import handlers
 
 COMMENT = (
     "На столі пляшка брюту, а поруч паперове горнятко з написом Олег. "
-    "Бариста встиг запитати, чи вам як завжди, і вже взявся за молоко. "
-    "Коли корок ударив у стелю, він тихо відклав молочник. "
     "Зате тепер усім зрозуміло, навіщо на цьому стакані пишуть ім’я. "
     "Хтось мусить узяти на себе відповідальність за замовлення."
 )
@@ -85,6 +83,22 @@ class OpenAITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await ai_service.roast_selfie(b"JPEG", "user", "sir"), COMMENT)
         self.assertEqual(await ai_service.analyze_sommelier_collection(7, "user", "sir"), COMMENT)
 
+
+    def test_sentence_boundaries(self):
+        for text, expected in [
+            ("Оце так! Невже?!", 2),
+            ('«Годі!» — сказав бариста. Брют 12.5% мовчав. І я теж…', 3),
+            ("Негайно в Лувр! Це мистецтво! 🎨 А келих де? На мийці. 🍷", 4),
+            ("Раз. Два. Три. Чотири. П’ять.", 5),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(ai_service._sentence_count(text), expected)
+
+    async def test_long_comment_is_rewritten(self):
+        with patch.object(ai_service, "_chat", side_effect=[COMMENT + " Ще одне. І ще.", COMMENT]) as chat:
+            result = await ai_service.roast_selfie(b"JPEG", "user")
+            self.assertEqual(result, COMMENT)
+            self.assertEqual(chat.await_count, 2)
 
     async def test_editorial_retry_uses_the_same_phrase_and_counts_once(self):
         for first in ["Най ті качка копне!", COMMENT]:

@@ -37,7 +37,8 @@ OLDSCHOOL = (
     "Зроби одну деталь героєм мініатюри, доведи ситуацію до абсурду й заверши найгострішою реплікою."
 )
 LENGTH = (
-    "Пиши живою українською. Розгорни думку у 5–7 реченнях, 65–95 слів, два абзаци. "
+    "Пиши живою українською. Рівно 3–4 короткі речення, орієнтовно 35–55 слів. "
+    "Речення в цитатах також входять у загальну кількість. "
     "Кожне речення додає нову деталь або поворот. Без заголовків і пояснень жарту."
 )
 client = None
@@ -161,6 +162,12 @@ DRINK_FORMAT = {
 }
 
 
+def _sentence_count(text):
+    # Keep dialogue tags («Годі!» — сказав він) with their quoted sentence.
+    parts = re.split(r'[.!?…]+[»”")]*\s+(?![—–-]\s*[а-яіїєґa-z])', text)
+    return sum(bool(re.search(r"\w", part)) for part in parts)
+
+
 async def _commentary(instruction, content, *, photo=False, phrases=()):
     # Keep the same persona and phrases on the single editorial retry.
     prompt = instruction + " " + LENGTH
@@ -170,8 +177,9 @@ async def _commentary(instruction, content, *, photo=False, phrases=()):
         text = verdict["comment"].strip()
         normalized = " " + _normalize(text) + " "
         issues = []
-        if not 50 <= len(text.split()) <= 120:
-            issues.append("Дотримайся обсягу 65–95 слів.")
+        count = _sentence_count(text)
+        if count not in (3, 4):
+            issues.append(f"У попередньому тексті було {count} речень. Напиши 3 або 4.")
         if phrases and not any(f" {_normalize(phrase)} " in normalized for phrase in phrases):
             issues.append("Пропущено обов’язковий вислів. Встав один дослівно, зберігаючи всі слова.")
         if not issues:
