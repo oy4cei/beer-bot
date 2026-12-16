@@ -5,24 +5,18 @@ import logging
 import os
 import random
 import re
+from typing import NamedTuple
 
 import httpx
 
 from comments import LOVE_SONG_LYRICS, PRAISE_COMMENTS
-from insults import (
-    ARABIC_INSULTS, BALKAN_INSULTS, BRITISH_INSULTS, SCOTTISH_IRISH_INSULTS,
-    SPANISH_INSULTS, SPECIAL_INSULTS, UKRAINIAN_INSULTS,
-)
+from insults import INTERNATIONAL, UKRAINIAN
 
 logger = logging.getLogger(__name__)
 BASE_URL = "https://api.openai.com/v1/"
 MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
 AUDIO_MODEL = os.getenv("OPENAI_TRANSCRIPTION_MODEL", "gpt-4o-mini-transcribe")
 UNAVAILABLE = "Критик узяв антракт. Спробуй ще раз трохи пізніше."
-INTERNATIONAL = list(dict.fromkeys(
-    SPECIAL_INSULTS + BALKAN_INSULTS + SPANISH_INSULTS
-    + ARABIC_INSULTS + SCOTTISH_IRISH_INSULTS + BRITISH_INSULTS
-))
 SONG_LINES = [line for line in LOVE_SONG_LYRICS.splitlines() if line.strip()]
 SIR = (
     "Ти Сер Бірбот, бездоганно ввічливий британський сноб. Звертайся до гостя на ви. "
@@ -33,7 +27,7 @@ SIR = (
 )
 OLDSCHOOL = (
     "Ти Олдскул, безжальний барний критик у чаті близьких друзів. Говори автору прямо, на ти. "
-    "Бий по вибору, подачі й претензії на вишуканість. Дай волю добірному мату й абсурду. "
+    "Бий по вибору, подачі й претензії на вишуканість. Лайся образно. Не додавай від себе обзивань та оцінок інтелекту. "
     "Зроби одну деталь героєм мініатюри, доведи ситуацію до абсурду й заверши найгострішою реплікою."
 )
 LENGTH = (
@@ -102,23 +96,47 @@ def _normalize(text):
     return " ".join(re.findall(r"[а-яіїєґa-z0-9]+", text.casefold().replace("’", "'")))
 
 
+class Style(NamedTuple):
+    prompt: str
+    phrases: tuple = ()
+    source: str = ""
+
+
+def _roast_style(collections, history=()):
+    # Recent comments are newest first. Rotate sources and use fresh lines within them.
+    recent = [" " + _normalize(text) + " " for text in history]
+    available = {}
+    for source, lines in collections.items():
+        fresh = [line for line in lines if not any(f" {_normalize(line)} " in text for text in recent)]
+        if fresh:
+            available[source] = fresh
+    choices = available or collections
+    sources = list(choices)
+    for comment in history[:2]:
+        if len(sources) > 1:
+            sources = [source for source in sources if not comment.endswith("🎭 " + source)]
+    source = random.choice(sources)
+    line = random.choice(choices[source])
+    prompt = (
+        OLDSCHOOL + f" Тема добірки — {source}. Обов’язкова репліка: «{line}». "
+        "Вплети її дослівно один раз. Зв’яжи образ із цієї репліки з конкретною деталлю матеріалу "
+        "і розвинь його у фіналі. Наприклад, якщо йдеться про їжака, обіграй голки чи напрям шерсті. "
+        "Для народної лайки зіткни прокльон із пафосом дегустації, для театральної — розіграй "
+        "короткий діалог суржиком, для міжнародної — дай місцевий колорит. "
+        "Не називай джерело, не приписуй ці слова реальній людині. Єдина образа — задана репліка."
+    )
+    return Style(prompt, (line,), source)
+
+
 def _drink_style(mode, history=()):
     if mode == "sir":
-        return SIR, []
+        return Style(SIR)
     roll = random.random()
     if roll < .6:
-        pool = INTERNATIONAL
-        angle = OLDSCHOOL + (
-            " Міжнародна лайка в українському перекладі. Обіграй вислів як репліку келиха, "
-            "етикетки чи закуски, або як реакцію бармена на цей вибір. Лайка має працювати на сюжет."
-        )
-    elif roll < .8:
-        pool = UKRAINIAN_INSULTS
-        angle = OLDSCHOOL + (
-            " Український абсурд. Зіткни поважний тон дегустації з народною лайкою, "
-            "колоритним прокльоном або суржиковою реплікою з театру абсурду."
-        )
-    elif roll < .9:
+        return _roast_style(INTERNATIONAL, history)
+    if roll < .8:
+        return _roast_style(UKRAINIAN, history)
+    if roll < .9:
         pool = PRAISE_COMMENTS
         angle = (
             "Ти захоплений фанат. Щиро розхвали напій до небес. Дай волю захвату, капслоку й емодзі. "
@@ -145,7 +163,7 @@ def _drink_style(mode, history=()):
         "Зроби його частиною сцени. Не перелічуй варіанти. Добірка: "
         + json.dumps(phrases, ensure_ascii=False)
     )
-    return angle, phrases
+    return Style(angle, tuple(phrases))
 
 
 DRINK_FORMAT = {
@@ -168,9 +186,15 @@ def _sentence_count(text):
     return sum(bool(re.search(r"\w", part)) for part in parts)
 
 
-async def _commentary(instruction, content, *, photo=False, phrases=()):
+GENERIC_INSULT = re.compile(
+    r"\b(?:ідіот|дебіл|придурок|мудак|дурень|дурню|дурило|довбойоб|кретин|недоумок|"
+    r"виродок|тупиця|телепень|лох|тупий|тупа|нікчема|слабак|бовдур|імбецил)\b"
+)
+
+
+async def _commentary(style, instruction, content, *, photo=False):
     # Keep the same persona and phrases on the single editorial retry.
-    prompt = instruction + " " + LENGTH
+    prompt = f"{style.prompt} {instruction} {LENGTH}"
     for attempt in range(2):
         raw = await _chat(prompt, content, DRINK_FORMAT if photo else None)
         verdict = json.loads(raw) if photo else {"comment": raw}
@@ -180,10 +204,15 @@ async def _commentary(instruction, content, *, photo=False, phrases=()):
         count = _sentence_count(text)
         if count not in (3, 4):
             issues.append(f"У попередньому тексті було {count} речень. Напиши 3 або 4.")
-        if phrases and not any(f" {_normalize(phrase)} " in normalized for phrase in phrases):
+        if style.phrases and not any(f" {_normalize(phrase)} " in normalized for phrase in style.phrases):
             issues.append("Пропущено обов’язковий вислів. Встав один дослівно, зберігаючи всі слова.")
+        if style.source:
+            quote = " " + _normalize(style.phrases[0]) + " "
+            remainder = normalized.replace(quote, " ", 1)
+            if quote in remainder or GENERIC_INSULT.search(remainder):
+                issues.append("Залиш лише одну задану репліку. Прибери додаткові образи.")
         if not issues:
-            verdict["comment"] = text
+            verdict["comment"] = text + (f"\n\n🎭 {style.source}" if style.source else "")
             return verdict
         if attempt == 0:
             prompt += " Перепиши відповідь. " + " ".join(issues)
@@ -192,9 +221,9 @@ async def _commentary(instruction, content, *, photo=False, phrases=()):
 
 async def analyze_drink(photo_bytes, todays_comments=None, bot_mode="oldschool"):
     history = todays_comments or []
-    style, phrases = _drink_style(bot_mode, history)
+    style = _drink_style(bot_mode, history)
     instruction = (
-        style + " Почни одразу з репліки, звертання чи несподіваної дії. "
+        "Почни одразу з репліки, звертання чи несподіваної дії. "
         "Не починай словами «На фото», «На малюнку» й не переказуй вміст кадру. "
         "Вплети в сцену справді видиму деталь. Якщо бренд читається, обіграй назву. "
         "Пов'яжи напій із посудом, написом, закускою або обстановкою. Повернись до цієї деталі у фіналі. "
@@ -210,7 +239,7 @@ async def analyze_drink(photo_bytes, todays_comments=None, bot_mode="oldschool")
             [text[:80] + " … " + text[-80:] for text in history], ensure_ascii=False
         )
     try:
-        result = await _commentary(instruction, _image(photo_bytes, note), photo=True, phrases=phrases)
+        result = await _commentary(style, instruction, _image(photo_bytes, note), photo=True)
         kinds = {"alcohol": True, "non_alcohol": False, "unknown": None}
         return result["comment"], kinds[result["kind"]]
     except (httpx.HTTPError, RuntimeError, ValueError, KeyError, IndexError, AttributeError, TypeError) as exc:
@@ -219,9 +248,12 @@ async def analyze_drink(photo_bytes, todays_comments=None, bot_mode="oldschool")
 
 
 async def _verdict(mode, task, content):
-    persona = SIR if mode == "sir" else OLDSCHOOL
+    if mode == "sir":
+        style = Style(SIR)
+    else:
+        style = _roast_style(INTERNATIONAL if random.random() < .75 else UKRAINIAN)
     try:
-        verdict = await _commentary(f"{persona} {task}", content)
+        verdict = await _commentary(style, task, content)
         return verdict["comment"]
     except (httpx.HTTPError, RuntimeError, ValueError, KeyError, IndexError, TypeError) as exc:
         logger.warning("Verdict unavailable (%s)", type(exc).__name__)

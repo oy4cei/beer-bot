@@ -96,18 +96,20 @@ class OpenAITests(unittest.IsolatedAsyncioTestCase):
 
     async def test_long_comment_is_rewritten(self):
         with patch.object(ai_service, "_chat", side_effect=[COMMENT + " Ще одне. І ще.", COMMENT]) as chat:
-            result = await ai_service.roast_selfie(b"JPEG", "user")
+            result = await ai_service.roast_selfie(b"JPEG", "user", "sir")
             self.assertEqual(result, COMMENT)
             self.assertEqual(chat.await_count, 2)
 
     async def test_editorial_retry_uses_the_same_phrase_and_counts_once(self):
-        for first in ["Най ті качка копне!", COMMENT]:
+        selection = ai_service.Style("Абсурд", ("Най ті качка копне!",), "Народна лайка")
+        for first in ["Най ті качка копне!", COMMENT, "Ідіот! " + COMMENT,
+                      "Най ті качка копне! Мудак! Все."]:
             with self.subTest(first=first):
                 final = "Най ті качка копне! " + COMMENT
                 replies = [json.dumps({"kind": "alcohol", "comment": t}) for t in (first, final)]
-                with patch.object(ai_service, "_drink_style", return_value=("Абсурд", ["Най ті качка копне!"])) as style, \
+                with patch.object(ai_service, "_drink_style", return_value=selection) as style, \
                      patch.object(ai_service, "_chat", side_effect=replies) as chat:
-                    self.assertEqual(await ai_service.analyze_drink(b"JPEG"), (final, True))
+                    self.assertEqual(await ai_service.analyze_drink(b"JPEG"), (final + "\n\n🎭 Народна лайка", True))
                     style.assert_called_once()
                     self.assertEqual(chat.await_count, 2)
 
@@ -117,3 +119,14 @@ class OpenAITests(unittest.IsolatedAsyncioTestCase):
             result = await ai_service.analyze_drink(b"JPEG", bot_mode="sir")
             self.assertEqual(result, (ai_service.UNAVAILABLE, None))
             self.assertEqual(chat.await_count, 2)
+
+    async def test_roast_vocabulary_in_other_oldschool_verdicts(self):
+        chosen = ai_service.Style("Лайка", ("Най ті качка копне!",), "Народна лайка")
+        with patch.object(ai_service, "_roast_style", return_value=chosen), \
+             patch.object(ai_service, "_chat", return_value="Най ті качка копне! " + COMMENT), \
+             patch.object(ai_service, "_post", return_value={"text": "Тост!"}):
+            for reply in [await ai_service.roast_selfie(b"photo", "user"),
+                          await ai_service.roast_voice(b"audio", "user"),
+                          await ai_service.analyze_sommelier_collection(7, "user")]:
+                self.assertIn("Най ті качка копне!", reply)
+                self.assertTrue(reply.endswith("🎭 Народна лайка"))
