@@ -103,15 +103,43 @@ class OpenAITests(unittest.IsolatedAsyncioTestCase):
     async def test_editorial_retry_uses_the_same_phrase_and_counts_once(self):
         selection = ai_service.Style("Абсурд", ("Най ті качка копне!",), "Народна лайка")
         for first in ["Най ті качка копне!", COMMENT, "Ідіот! " + COMMENT,
-                      "Най ті качка копне! Мудак! Все."]:
+                      "Най ті качка копне! Мудак, блядь! Все."]:
             with self.subTest(first=first):
-                final = "Най ті качка копне! " + COMMENT
+                final = "Най ті качка копне! " + COMMENT.replace("Зате тепер", "Зате тепер, блядь,")
                 replies = [json.dumps({"kind": "alcohol", "comment": t}) for t in (first, final)]
                 with patch.object(ai_service, "_drink_style", return_value=selection) as style, \
                      patch.object(ai_service, "_chat", side_effect=replies) as chat:
                     self.assertEqual(await ai_service.analyze_drink(b"JPEG"), (final + "\n\n🎭 Народна лайка", True))
                     style.assert_called_once()
                     self.assertEqual(chat.await_count, 2)
+
+    async def test_roast_counts_swears_in_quote_and_retries_only_once(self):
+        for line, first, final in [
+            ("Най ті качка копне!", "Оце так.", "Оце, блядь, так."),
+            ("Най ті качка копне!", "Оце так.", "Оце так."),
+            ("Шо за нахуй?", "Заєбісь, блядь.", "Заєбісь."),
+            ("Всьо чотко, заєбісь, і ніяких, блядь, нюансів.", "Пиздець.", "Оце так."),
+        ]:
+            with self.subTest(line=line, first=first, final=final):
+                style = ai_service._roast_style({"Тест": [line]})
+                replies = [f"{line} {take} Де келих?" for take in (first, final)]
+                with patch.object(ai_service, "_chat", side_effect=replies) as chat:
+                    result = await ai_service._commentary(style, "", "")
+                    self.assertEqual(result["comment"], replies[1] + "\n\n🎭 Тест")
+                    self.assertEqual(chat.await_count, 2)
+
+    async def test_swear_limit_survives_retry(self):
+        style = ai_service._roast_style({"Тест": ["Кінська залупа!"]})
+        with patch.object(ai_service, "_chat", return_value="Кінська залупа! Заєбісь, блядь. І де келих?"):
+            with self.assertRaises(ValueError):
+                await ai_service._commentary(style, "", "")
+
+    def test_swear_vocabulary_and_rotation(self):
+        text = "Бляха, Олег рахує келихи, а бариста страхує. В’їбав, охуїти, нахуя!"
+        self.assertEqual(ai_service.SWEAR.findall(ai_service._normalize(text)), ["їбав", "охуїти", "нахуя"])
+        prompt = ai_service._swearing_prompt("Най ті качка копне!", ["Блядь, пиздець!", "Нахуй!"])
+        for word in ("блядь", "пиздець", "нахуй"):
+            self.assertNotIn(word, prompt)
 
     async def test_repeated_short_output_is_not_counted(self):
         raw = json.dumps({"kind": "alcohol", "comment": "Оце так!"})
@@ -123,7 +151,7 @@ class OpenAITests(unittest.IsolatedAsyncioTestCase):
     async def test_roast_vocabulary_in_other_oldschool_verdicts(self):
         chosen = ai_service.Style("Лайка", ("Най ті качка копне!",), "Народна лайка")
         with patch.object(ai_service, "_roast_style", return_value=chosen), \
-             patch.object(ai_service, "_chat", return_value="Най ті качка копне! " + COMMENT), \
+             patch.object(ai_service, "_chat", return_value="Най ті качка копне! Заєбісь. А келих де?"), \
              patch.object(ai_service, "_post", return_value={"text": "Тост!"}):
             for reply in [await ai_service.roast_selfie(b"photo", "user"),
                           await ai_service.roast_voice(b"audio", "user"),

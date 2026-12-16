@@ -28,7 +28,14 @@ SIR = (
 OLDSCHOOL = (
     "Ти Олдскул, безжальний барний критик у чаті близьких друзів. Говори автору прямо, на ти. "
     "Бий по вибору, подачі й претензії на вишуканість. Лайся образно. Не додавай від себе обзивань та оцінок інтелекту. "
-    "Зроби одну деталь героєм мініатюри, доведи ситуацію до абсурду й заверши найгострішою реплікою."
+    "Фінал — короткий, злий і смішний, без моралі. Не починай зі слів «Я вже»."
+)
+ROAST_ANGLES = (
+    "Дай реквізиту слово, щоб він сам відмовився брати участь у цій ганьбі.",
+    "Почни з алібі автора. Однією деталлю викрий його з потрухами.",
+    "Влаштуй пафосну дегустацію й оберни її найвишуканіший комплімент на вирок.",
+    "Покажи, який абсурдний наслідок матиме цей вибір уже за хвилину.",
+    "Почни з короткого дошкульного запитання. Нехай остання репліка стане несподіваною відповіддю.",
 )
 LENGTH = (
     "Пиши живою українською. Рівно 3–4 короткі речення, орієнтовно 35–55 слів. "
@@ -102,6 +109,29 @@ class Style(NamedTuple):
     source: str = ""
 
 
+# Count strong language in the mandatory line as part of the whole roast.
+SWEAR = re.compile(
+    r"\b(?:бля(?:д\w*|ть)?|сука|курв\w*|залуп\w*|\w*пизд\w*|"
+    r"(?:на|по|до|ні|о|за|від|про|а)?ху[йяєеюїі]\w*|\w*(?:їб|єб|йоб)\w*|зайб\w*)\b"
+)
+
+
+def _swearing_prompt(line, history):
+    used = len(SWEAR.findall(_normalize(line)))
+    if used >= 2:
+        return "У репліці вже два матюки. Більше мату не додавай."
+    if used == 1:
+        return "У репліці вже є матюк. Можеш додати ще один, якщо це підсилить жарт."
+    recent = set(SWEAR.findall(_normalize(" ".join(history[:2]))))
+    words = ["блядь", "пиздець", "нахуй", "охуїти", "заєбісь", "їбаний", "нахуя"]
+    options = [word for word in words if word not in recent] or words
+    word = random.choice(options)
+    return (
+        f"Вживи 1–2 матюки без цензури. Цього разу обіграй «{word}», можна змінити граматичну форму. "
+        "Влучно постав мат на повороті жарту або у фіналі. Не обзивай людину й не повторюй матюк."
+    )
+
+
 def _roast_style(collections, history=()):
     # Recent comments are newest first. Rotate sources and use fresh lines within them.
     recent = [" " + _normalize(text) + " " for text in history]
@@ -118,12 +148,13 @@ def _roast_style(collections, history=()):
     source = random.choice(sources)
     line = random.choice(choices[source])
     prompt = (
-        OLDSCHOOL + f" Тема добірки — {source}. Обов’язкова репліка: «{line}». "
+        OLDSCHOOL + " " + random.choice(ROAST_ANGLES) + f" Тема добірки — {source}. Обов’язкова репліка: «{line}». "
         "Вплети її дослівно один раз. Зв’яжи образ із цієї репліки з конкретною деталлю матеріалу "
         "і розвинь його у фіналі. Наприклад, якщо йдеться про їжака, обіграй голки чи напрям шерсті. "
         "Для народної лайки зіткни прокльон із пафосом дегустації, для театральної — розіграй "
         "короткий діалог суржиком, для міжнародної — дай місцевий колорит. "
-        "Не називай джерело, не приписуй ці слова реальній людині. Єдина образа — задана репліка."
+        "Не називай джерело, не приписуй ці слова реальній людині. Збережи репліку без змін. "
+        + _swearing_prompt(line, history)
     )
     return Style(prompt, (line,), source)
 
@@ -211,6 +242,12 @@ async def _commentary(style, instruction, content, *, photo=False):
             remainder = normalized.replace(quote, " ", 1)
             if quote in remainder or GENERIC_INSULT.search(remainder):
                 issues.append("Залиш лише одну задану репліку. Прибери додаткові образи.")
+            swears = SWEAR.findall(normalized)
+            if len(swears) > 2:
+                issues.append("Залиш максимум два матюки разом із цитатою. Саму цитату не змінюй.")
+            elif not swears and attempt == 0:
+                # Prefer a clean, valid second take over dropping the verdict.
+                issues.append("Додай один влучний матюк у жарт поза цитатою.")
         if not issues:
             verdict["comment"] = text + (f"\n\n🎭 {style.source}" if style.source else "")
             return verdict

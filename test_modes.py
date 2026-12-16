@@ -20,7 +20,7 @@ class ModeTests(unittest.IsolatedAsyncioTestCase):
         for roll, sources in [(0, ai_service.INTERNATIONAL), (.6, ai_service.UKRAINIAN)]:
             for source, lines in sources.items():
                 with self.subTest(source=source), patch("random.random", return_value=roll), \
-                     patch("random.choice", side_effect=[source, lines[0]]):
+                     patch("random.choice", side_effect=lambda items: source if source in items else items[0]):
                     style = ai_service._drink_style("oldschool")
                     self.assertEqual(style.source, source)
                     self.assertEqual(style.phrases, (lines[0],))
