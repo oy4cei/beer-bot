@@ -75,6 +75,14 @@ async def handle_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     
     await query.edit_message_text(text, reply_markup=reply_markup, parse_mode="Markdown")
 
+def _address_roast(comment, first_name):
+    # Add the name only in Telegram, outside the shared history and model input.
+    name = " ".join((first_name or "").split())[:48]
+    if name and "\n\n🎭 " in comment:
+        return f"🎯 {name}\n\n{comment}"
+    return comment
+
+
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     user_name = user.username or user.first_name
@@ -105,13 +113,17 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Sobriety analysis for selfie
         await update.message.reply_chat_action("typing")
         result = await ai_service.roast_selfie(raw_bytes, user_name, bot_mode=bot_mode)
-        header = "🎩 Світський портрет" if bot_mode == "sir" else "📸 Розбір кадру"
-        await update.message.reply_text(f"{header}\n\n{result}")
+        if bot_mode == "sir":
+            result = f"🎩 Світський портрет\n\n{result}"
+        else:
+            result = _address_roast(result, user.first_name)
+        await update.message.reply_text(result)
         return
 
     # Regular drink photo flow
     todays_comments = await database.get_todays_comments()
     ai_comment, is_alcoholic = await ai_service.analyze_drink(raw_bytes, todays_comments, bot_mode=bot_mode)
+    reply = _address_roast(ai_comment, user.first_name) if bot_mode == "oldschool" else ai_comment
     
     if is_alcoholic is False:
         try:
@@ -120,7 +132,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
 
     if is_alcoholic is not True:
-        await update.message.reply_text(ai_comment)
+        await update.message.reply_text(reply)
         return
 
     await database.add_drink(user.id, user_name, ai_comment=ai_comment)
@@ -132,7 +144,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         suffix = f"(Це твій {count}-й напій у моєму списку!)"
 
     await update.message.reply_text(
-        f"{ai_comment}\n\n"
+        f"{reply}\n\n"
         f"{suffix}"
     )
 

@@ -22,6 +22,8 @@ class ModeTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(source=source), patch("random.random", return_value=roll), \
                      patch("random.choice", side_effect=lambda items: source if source in items else items[0]):
                     style = ai_service._drink_style("oldschool")
+                    self.assertTrue(style.photo_roast)
+                    self.assertIn(ai_service.PHOTO_ROAST, style.prompt)
                     self.assertEqual(style.source, source)
                     self.assertEqual(style.phrases, (lines[0],))
                     self.assertIn(source, style.prompt)
@@ -35,12 +37,21 @@ class ModeTests(unittest.IsolatedAsyncioTestCase):
         ]:
             with self.subTest(roll=roll), patch("random.random", return_value=roll):
                 style = ai_service._drink_style("oldschool")
+                self.assertFalse(style.photo_roast)
+                self.assertNotIn(ai_service.PHOTO_ROAST, style.prompt)
                 self.assertIn(phrase, style.prompt)
                 self.assertEqual(len(style.phrases), count)
                 for line in style.phrases:
                     self.assertIn(line, source)
                     self.assertIn(line, style.prompt)
         self.assertEqual(ai_service._drink_style("sir"), ai_service.Style(ai_service.SIR))
+
+    def test_photo_roast_rotates_recent_dark_themes(self):
+        themes = {"помин": "Поминки.", "алібі": "Алібі."}
+        with patch.object(ai_service, "DARK_ANGLES", themes):
+            style = ai_service._roast_style({"А": ["Най ті качка копне!"]}, ["Влаштував поминки."], photo_roast=True)
+            self.assertIn("Алібі.", style.prompt)
+            self.assertNotIn("Поминки.", style.prompt)
 
     def test_rotate_sources_and_avoid_repeating_the_quote(self):
         sources = {"А": ["Перша фраза!", "Друга фраза!"], "Б": ["Третя фраза!"]}

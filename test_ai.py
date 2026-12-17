@@ -70,6 +70,45 @@ class OpenAITests(unittest.IsolatedAsyncioTestCase):
                 add.assert_not_awaited()
                 msg.reply_text.assert_awaited_once_with("Жарт")
 
+    async def test_photo_name_is_local_to_the_reply(self):
+        msg = AsyncMock(caption="")
+        msg.photo = [AsyncMock()]
+        user = Mock(id=10, first_name="Олег", username="tester")
+        update = Mock(message=msg, effective_user=user)
+        comment = "Прожарка\n\n🎭 Іспанія"
+        with patch.object(handlers.database, "get_user_mode", AsyncMock(return_value="oldschool")), \
+             patch.object(handlers.database, "get_todays_comments", AsyncMock(return_value=[])), \
+             patch.object(ai_service, "analyze_drink", AsyncMock(return_value=(comment, True))) as analyze, \
+             patch.object(handlers.database, "get_user_stats", AsyncMock(return_value=1)), \
+             patch.object(handlers.database, "add_drink", AsyncMock()) as add:
+            await handlers.handle_photo(update, None)
+            analyze.assert_awaited_once_with(b"", [], bot_mode="oldschool")
+            add.assert_awaited_once_with(10, "tester", ai_comment=comment)
+            self.assertTrue(msg.reply_text.await_args.args[0].startswith("🎯 Олег\n\n" + comment))
+        for text in ["Захоплений фанат!", ai_service.UNAVAILABLE]:
+            self.assertEqual(handlers._address_roast(text, "Олег"), text)
+
+    async def test_photo_quote_alone_is_not_a_personal_roast(self):
+        line = "Ти глазговська пизда!"
+        style = ai_service._roast_style({"Тест": [line]}, photo_roast=True)
+        first = f"{line} У келиху вино. Вечір у розпалі."
+        final = f"{line} Ти залишив відбитки на келиху, наче автограф. Слідчий дякує."
+        with patch.object(ai_service, "_chat", side_effect=[first, final]) as chat:
+            result = await ai_service._commentary(style, "", "")
+            self.assertEqual(chat.await_count, 2)
+            self.assertIn("Поза цитатою вживи", chat.await_args.args[0])
+            self.assertEqual(result["comment"], final + "\n\n🎭 Тест")
+
+    async def test_dark_humor_only_for_photo_roasts(self):
+        with patch.object(ai_service, "_commentary", AsyncMock(return_value={"comment": "OK"})) as generate:
+            await ai_service.roast_selfie(b"JPEG", "user")
+            self.assertTrue(generate.await_args.args[0].photo_roast)
+            self.assertNotIn("user", generate.await_args.args[2][0]["text"])
+            await ai_service.roast_selfie(b"JPEG", "user", "sir")
+            self.assertFalse(generate.await_args.args[0].photo_roast)
+            await ai_service.analyze_sommelier_collection(7, "user")
+            self.assertFalse(generate.await_args.args[0].photo_roast)
+
     async def test_portrait_and_title(self):
         def respond(request):
             messages = json.loads(request.content)["messages"]
