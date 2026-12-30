@@ -44,11 +44,21 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(REPLY, generate.await_args.args[1])
             self.context.chat_data["chat_expiry"].cancel()
 
-    async def test_no_uninvited_group_messages_or_bots(self):
+    async def test_group_replies_by_default_without_sharing_other_users_context(self):
+        with patch.object(ai_service, "chat_reply", return_value=REPLY) as generate, \
+             patch.object(Message, "reply_text", new_callable=AsyncMock) as send:
+            for update in [self.update("Общий чат"), self.update("Ответ другу", parent=9)]:
+                await handlers.handle_text(update, self.context)
+                generate.assert_awaited_with(update.message.text, "")
+                send.assert_awaited_with(REPLY, reply_to_message_id=19, allow_sending_without_reply=True)
+            self.assertEqual(send.await_count, 2)
+            self.assertFalse(self.context.chat_data)
+
+    async def test_ignore_bot_messages_and_edits(self):
         with patch.object(ai_service, "chat_reply") as generate:
-            for update in [self.update("Общий чат"), self.update("Ответ другу", parent=9),
+            for update in [self.update("Автомат", sender_bot=True),
                            self.update("Автомат", sender_bot=True, parent=51),
-                           self.update("@BeerTestBot2", entities=[{"type":"mention", "offset":0, "length":13}])]:
+                           Update(update_id=2, edited_message=self.update("Редакция").message)]:
                 await handlers.handle_text(update, self.context)
             generate.assert_not_awaited()
 

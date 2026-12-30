@@ -13,8 +13,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Також можеш подивитися /top і /stats.\n\n"
         "🎤 Надішли голосове — прожарю твій тост!\n"
         "🤳 Підпиши фото «селфі» — прожарю кадр!\n\n"
-        "💬 Пиши в особисті. У групі відповідай на мою репліку, згадай мене через @ або напиши /chat і своє повідомлення. "
-        "У текстовій перепалці матюкаюсь в обох режимах.\n\n"
+        "💬 Просто пиши в особисті або в групу. Відповідаю на кожне текстове повідомлення, яке бачу, без тегів і команд. "
+        "Для відповіді надсилаю текст в OpenAI. У перепалці матюкаюсь в обох режимах.\n\n"
         "⚙️ Використовуй команду /menu, щоб обрати версію бота (Сэр бирбот або Олдскул бирбот)!"
     )
 
@@ -201,16 +201,14 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     mentioned = any(value.casefold() == handle.casefold() for value in mentions.values())
     # CommandHandler already verifies the target username for /chat@bot.
     command = re.match(r"^/chat(?:" + re.escape(handle) + r")?(?:\s+|$)", msg.text, re.IGNORECASE)
-    if not (private or command or mentioned or to_bot):
-        return
     text = msg.text[command.end():] if command else msg.text
     if command and not text.strip():
-        await msg.reply_text("Пиши після /chat або відповідай на це повідомлення.")
+        await msg.reply_text("Просто пиши сюди, без тегів і команд.")
         return
     if mentioned:
         text = re.sub(re.escape(handle) + r"\b", "", text, flags=re.IGNORECASE).strip(" ,:")
 
-    # In groups use only a directly quoted bot message, never other members' messages.
+    # Only the bot's own quoted message can supply extra context in groups.
     previous = (parent.text or "") if to_bot else ""
     if private and not parent:
         previous = context.chat_data.get("last_exchange", "")
