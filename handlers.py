@@ -1,4 +1,6 @@
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+import asyncio
+import re
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, MessageEntity
 from telegram.ext import ContextTypes
 import database
 import ai_service
@@ -11,6 +13,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Також можеш подивитися /top і /stats.\n\n"
         "🎤 Надішли голосове — прожарю твій тост!\n"
         "🤳 Підпиши фото «селфі» — прожарю кадр!\n\n"
+        "💬 Пиши в особисті. У групі відповідай на мою репліку, згадай мене через @ або напиши /chat і своє повідомлення. "
+        "У текстовій перепалці матюкаюсь в обох режимах.\n\n"
         "⚙️ Використовуй команду /menu, щоб обрати версію бота (Сэр бирбот або Олдскул бирбот)!"
     )
 
@@ -186,11 +190,39 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    bot_mode = await database.get_user_mode(update.effective_user.id)
-    if bot_mode == "sir":
-        await update.message.reply_text("Я був би вельми вдячний, якби ви надіслали фотознімок вашого благородного напою. 📸")
-    else:
-        await update.message.reply_text("Краще надішли фото пива! 📸")
+    msg = update.message
+    if not msg or not msg.from_user or msg.from_user.is_bot or not msg.text:
+        return
+    private = msg.chat.type == "private"
+    parent = msg.reply_to_message
+    to_bot = bool(parent and parent.from_user and parent.from_user.id == context.bot.id)
+    handle = "@" + context.bot.username
+    mentions = msg.parse_entities(types=[MessageEntity.MENTION])
+    mentioned = any(value.casefold() == handle.casefold() for value in mentions.values())
+    # CommandHandler already verifies the target username for /chat@bot.
+    command = re.match(r"^/chat(?:" + re.escape(handle) + r")?(?:\s+|$)", msg.text, re.IGNORECASE)
+    if not (private or command or mentioned or to_bot):
+        return
+    text = msg.text[command.end():] if command else msg.text
+    if command and not text.strip():
+        await msg.reply_text("Пиши після /chat або відповідай на це повідомлення.")
+        return
+    if mentioned:
+        text = re.sub(re.escape(handle) + r"\b", "", text, flags=re.IGNORECASE).strip(" ,:")
+
+    # In groups use only a directly quoted bot message, never other members' messages.
+    previous = (parent.text or "") if to_bot else ""
+    if private and not parent:
+        previous = context.chat_data.get("last_exchange", "")
+    reply = await ai_service.chat_reply(text or "Агов!", previous)
+    await msg.reply_text(reply, reply_to_message_id=msg.message_id, allow_sending_without_reply=True)
+    if private:
+        data = context.chat_data
+        timer = data.pop("chat_expiry", None)
+        if timer:
+            timer.cancel()
+        data["last_exchange"] = f"Автор: {text[:350]}\nБірбот: {reply}"
+        data["chat_expiry"] = asyncio.get_running_loop().call_later(600, data.pop, "last_exchange", None)
 
 async def top(update: Update, context: ContextTypes.DEFAULT_TYPE):
     top_users = await database.get_top_users()

@@ -10,6 +10,7 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     level=logging.INFO
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 def main():
     # Initialize database
@@ -30,6 +31,7 @@ def main():
     application.add_handler(CommandHandler("menu", handlers.menu))
     application.add_handler(CommandHandler("top", handlers.top))
     application.add_handler(CommandHandler("stats", handlers.stats))
+    application.add_handler(CommandHandler("chat", handlers.handle_text))
     application.add_handler(CallbackQueryHandler(handlers.handle_menu_callback))
     application.add_handler(MessageHandler(filters.PHOTO, handlers.handle_photo))
     application.add_handler(MessageHandler(filters.VOICE, handlers.handle_voice))
