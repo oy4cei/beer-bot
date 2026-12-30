@@ -25,7 +25,8 @@ def main():
         print("Error: BOT_TOKEN environment variable not set.")
         return
 
-    application = ApplicationBuilder().token(token).post_shutdown(ai_service.close_ai).build()
+    application = (ApplicationBuilder().token(token).connect_timeout(10).read_timeout(15)
+                   .post_shutdown(ai_service.close_ai).build())
 
     application.add_handler(CommandHandler("start", handlers.start))
     application.add_handler(CommandHandler("menu", handlers.menu))

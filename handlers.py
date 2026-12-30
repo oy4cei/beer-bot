@@ -1,10 +1,16 @@
 import asyncio
+import io
+import logging
 import re
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, MessageEntity
+from contextlib import suppress
+
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, MessageEntity, ReplyParameters
+from telegram.error import BadRequest, NetworkError, TelegramError
 from telegram.ext import ContextTypes
 import database
 import ai_service
-import io
+
+logger = logging.getLogger(__name__)
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
@@ -87,19 +93,35 @@ def _address_roast(comment, first_name):
     return comment
 
 
+async def _typing(message):
+    with suppress(TelegramError):
+        await message.reply_chat_action("typing", connect_timeout=2, read_timeout=2)
+
+
+async def _download_media(message, media):
+    # Only repeat reads. Never repeat the AI request, database write or message send.
+    for attempt in range(3):
+        try:
+            file = await media.get_file(connect_timeout=8, read_timeout=12)
+            buffer = io.BytesIO()
+            await file.download_to_memory(buffer, connect_timeout=8, read_timeout=20)
+            return buffer.getvalue()
+        except TelegramError as exc:
+            logger.warning("Telegram media read %d failed (%s)", attempt + 1, type(exc).__name__)
+            if isinstance(exc, BadRequest) or not isinstance(exc, NetworkError) or attempt == 2:
+                break
+            await asyncio.sleep(0.5 * (attempt + 1))
+    await message.reply_text("Не вдалося завантажити файл із Telegram. Надішли його ще раз.")
+    return None
+
+
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     user_name = user.username or user.first_name
-    photo_file = await update.message.photo[-1].get_file()
-
-    # Download photo to memory
-    photo_bytes = io.BytesIO()
-    await photo_file.download_to_memory(photo_bytes)
-    photo_bytes.seek(0)
-    raw_bytes = photo_bytes.read()
-
-    # Notify user that we are thinking
-    await update.message.reply_chat_action("typing")
+    await _typing(update.message)
+    raw_bytes = await _download_media(update.message, update.message.photo[-1])
+    if raw_bytes is None:
+        return
     try:
         await update.message.set_reaction(reaction="👀")
     except Exception:
@@ -114,8 +136,6 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     is_selfie = any(kw in caption for kw in selfie_keywords)
 
     if is_selfie:
-        # Sobriety analysis for selfie
-        await update.message.reply_chat_action("typing")
         result = await ai_service.roast_selfie(raw_bytes, user_name, bot_mode=bot_mode)
         if bot_mode == "sir":
             result = f"🎩 Світський портрет\n\n{result}"
@@ -154,7 +174,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Every 7 drinks — roast the sommelier and award a title
     if count % 7 == 0:
-        await update.message.reply_chat_action("typing")
+        await _typing(update.message)
         roast = await ai_service.analyze_sommelier_collection(count, user_name, bot_mode=bot_mode)
         header = f"🏅 МОМЕНТ ІСТИНИ, {user_name.upper()}!"
         if bot_mode == "sir":
@@ -168,21 +188,19 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     user_name = user.username or user.first_name
 
-    await update.message.reply_chat_action("typing")
+    await _typing(update.message)
     try:
         await update.message.set_reaction(reaction="🎤")
     except Exception:
         pass
 
-    # Download voice message
-    voice_file = await update.message.voice.get_file()
-    voice_bytes = io.BytesIO()
-    await voice_file.download_to_memory(voice_bytes)
-    voice_bytes.seek(0)
+    voice_bytes = await _download_media(update.message, update.message.voice)
+    if voice_bytes is None:
+        return
 
     bot_mode = await database.get_user_mode(user.id)
 
-    result = await ai_service.roast_voice(voice_bytes.read(), user_name, bot_mode=bot_mode)
+    result = await ai_service.roast_voice(voice_bytes, user_name, bot_mode=bot_mode)
     header = f"🎤 Тост від {user_name}"
     await update.message.reply_text(
         f"{header}\n\n{result}"
@@ -213,7 +231,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if private and not parent:
         previous = context.chat_data.get("last_exchange", "")
     reply = await ai_service.chat_reply(text or "Агов!", previous)
-    await msg.reply_text(reply, reply_to_message_id=msg.message_id, allow_sending_without_reply=True)
+    await msg.reply_text(reply, reply_parameters=ReplyParameters(
+        message_id=msg.message_id, allow_sending_without_reply=True
+    ))
+    logger.info("Text reply delivered")
     if private:
         data = context.chat_data
         timer = data.pop("chat_expiry", None)

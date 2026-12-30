@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
+from telegram.error import BadRequest, TimedOut
 
 import ai_service
 import handlers
@@ -56,6 +57,48 @@ class OpenAITests(unittest.IsolatedAsyncioTestCase):
             return completion(COMMENT)
         await self.check_transport(respond)
         self.assertEqual(await ai_service.roast_voice(b"voice", "user", "sir"), COMMENT)
+
+    async def test_photo_recovers_from_telegram_timeouts_and_counts_once(self):
+        msg = AsyncMock(caption="")
+        msg.reply_chat_action.side_effect = TimedOut()
+        msg.photo = [AsyncMock()]
+        file = AsyncMock()
+        msg.photo[-1].get_file.side_effect = [TimedOut(), file, file]
+
+        async def download(buffer, **kwargs):
+            if file.download_to_memory.await_count == 1:
+                buffer.write(b"partial")
+                raise TimedOut()
+            buffer.write(b"JPEG")
+
+        file.download_to_memory.side_effect = download
+        update = Mock(message=msg, effective_user=Mock(id=10, first_name="Олег", username="tester"))
+        with patch("handlers.asyncio.sleep", new_callable=AsyncMock), \
+             patch.object(handlers.database, "get_user_mode", return_value="oldschool"), \
+             patch.object(handlers.database, "get_todays_comments", return_value=[]), \
+             patch.object(handlers.database, "get_user_stats", return_value=1), \
+             patch.object(handlers.database, "add_drink") as add, \
+             patch.object(ai_service, "analyze_drink", return_value=(COMMENT, True)) as analyze:
+            await handlers.handle_photo(update, None)
+            analyze.assert_awaited_once_with(b"JPEG", [], bot_mode="oldschool")
+            add.assert_awaited_once()
+            msg.reply_text.assert_awaited_once()
+            self.assertIn(COMMENT, msg.reply_text.await_args.args[0])
+
+    async def test_failed_photo_notifies_sender_without_counting(self):
+        for error, attempts in [(TimedOut(), 3), (BadRequest("invalid file"), 1)]:
+            msg = AsyncMock(caption="")
+            msg.photo = [AsyncMock()]
+            msg.photo[-1].get_file.side_effect = error
+            with patch("handlers.asyncio.sleep", new_callable=AsyncMock), \
+                 patch.object(handlers.database, "add_drink") as add, \
+                 patch.object(ai_service, "analyze_drink") as analyze:
+                await handlers.handle_photo(Mock(message=msg), None)
+                self.assertEqual(msg.photo[-1].get_file.await_count, attempts)
+                msg.reply_text.assert_awaited_once()
+                self.assertIn("Надішли", msg.reply_text.await_args.args[0])
+                analyze.assert_not_awaited()
+                add.assert_not_awaited()
 
     async def test_no_record_for_unconfirmed_photo(self):
         for status in [None, False]:
